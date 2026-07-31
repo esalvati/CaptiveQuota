@@ -1,6 +1,6 @@
 # Serviço de bloqueio de disclaimer para FortiGate
 
-Este serviço rastreia IPs de clientes e aplica um limite de sessão de 2 horas a partir da primeira aceitação no dia.
+Este serviço rastreia sessões de clientes por `cliente_src` + `fgt_hostname` e aplica um limite de 2 horas a partir da primeira aceitação no dia.
 
 ```bash
 # Construir a imagem
@@ -33,7 +33,9 @@ Se ainda aparecer `WORKER TIMEOUT`, verifique também:
 
 Endpoints:
 - `GET /status`
-	- registra ou atualiza a sessão do cliente (usa `cliente_src` se fornecido, caso contrário usa o endereço remoto da requisição).
+	- registra ou atualiza a sessão do cliente usando a chave composta (`cliente_src`, `fgt_hostname`).
+	- usa `cliente_src` se fornecido; caso contrário usa o endereço remoto da requisição.
+	- usa `fgt_hostname` se fornecido; caso contrário usa string vazia (`""`).
 	- retorna JSON `{permitido: true|false, motivo, primeiro_acesso, decorrido, tempo_limite, cliente_src, fgt_hostname}`.
 - `GET /health`
 	- retorna `ok`.

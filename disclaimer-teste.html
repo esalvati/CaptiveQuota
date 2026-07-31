@@ -156,23 +156,46 @@
       <script>
         async function sb(val) {
           if (val === '1') {
-            // Chama o serviço de bloqueio externo antes de enviar.
-            // O FortiGate fornece o IP do cliente em %%SOURCE_IP%%.
-            const svc = 'http://192.168.254.15:8000';
-            const sourceIp = '44:38:e8:27:58:08';
-            const query = '?ip=' + encodeURIComponent(sourceIp);
+            const svc = 'http://127.0.0.1:8000';
+            const clienteSrc = '44:38:e8:27:58:08';
+            const fgtHostname = window.location.hostname || 'teste';
+            const query = '?cliente_src=' + encodeURIComponent(clienteSrc) + '&fgt_hostname=' + encodeURIComponent(fgtHostname);
+
             try {
-              const res = await fetch(svc + '/status' + query, { method: 'GET', mode: 'cors' });
+              // Define um limite de espera para evitar travar a tela.
+              const controller = new AbortController();
+              const timeoutId = setTimeout(() => controller.abort(), 2000);
+
+              const res = await fetch(svc + '/status' + query, {
+                method: 'GET',
+                mode: 'cors',
+                signal: controller.signal
+              });
+
+              clearTimeout(timeoutId);
+
+              if (!res.ok) {
+                throw new Error('Erro HTTP: ' + res.status);
+              }
+
               const j = await res.json();
-              if (j.permitido) {
+
+              if (!j || typeof j.permitido === 'undefined') {
+                throw new Error('Resposta JSON invalida.');
+              }
+
+              if (j.permitido === true || j.permitido === 'true') {
                 document.forms[0].answer.value = val;
                 document.forms[0].submit();
               } else {
-                document.querySelector('.message-container').innerHTML = '<h2 style="color:#c0392b">Acesso Bloqueado</h2><p>Seu acesso excedeu o limite de 2 horas para hoje.</p>';
+                document.querySelector('.message-container').innerHTML =
+                  '<h2 style="color:#c0392b">Acesso Bloqueado</h2><p>Seu limite de 2 horas para hoje foi atingido.</p>';
+                document.forms[0].answer.value = '0';
+                document.forms[0].submit();
               }
             } catch (e) {
-              // Em caso de erro, submete o formulário como fallback para não bloquear o usuário por falha do serviço
-              console.error('Blocker service error:', e);
+              // Contingencia (fail-open): libera se houver falha de infraestrutura.
+              console.error('Bypass acionado devido a falha na infraestrutura:', e);
               document.forms[0].answer.value = val;
               document.forms[0].submit();
             }

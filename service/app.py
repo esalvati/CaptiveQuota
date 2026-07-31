@@ -8,18 +8,65 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 DB_PATH = os.environ.get('DB_PATH', '/data/data.db')
 LIMITE_TEMPO = 2 * 60 * 60 # 2 horas em segundos
 
+
+def create_acessos_table(db, table_name):
+    if table_name not in ('acessos', 'acessos_new'):
+        raise ValueError('Invalid table name for acessos schema creation.')
+
+    db.execute(
+        f'''
+        CREATE TABLE {table_name} (
+            cliente_src TEXT NOT NULL,
+            primeiro_acesso INTEGER,
+            ultimo_acesso INTEGER,
+            fgt_hostname TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (cliente_src, fgt_hostname)
+        )
+        '''
+    )
+
+
+def ensure_schema(db):
+    cur = db.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='acessos'")
+    if cur.fetchone() is None:
+        create_acessos_table(db, 'acessos')
+        db.commit()
+        return
+
+    cur.execute('PRAGMA table_info(acessos)')
+    table_info = cur.fetchall()
+    pk_columns = [row[1] for row in sorted((r for r in table_info if r[5] > 0), key=lambda r: r[5])]
+    has_composite_pk = pk_columns == ['cliente_src', 'fgt_hostname']
+
+    if has_composite_pk:
+        return
+
+    # Rebuild table to switch from single-column PK to composite PK.
+    db.execute('DROP TABLE IF EXISTS acessos_new')
+    create_acessos_table(db, 'acessos_new')
+    db.execute(
+        '''
+        INSERT INTO acessos_new (cliente_src, primeiro_acesso, ultimo_acesso, fgt_hostname)
+        SELECT cliente_src, primeiro_acesso, ultimo_acesso, COALESCE(fgt_hostname, '')
+        FROM acessos
+        WHERE cliente_src IS NOT NULL AND TRIM(cliente_src) <> ''
+        '''
+    )
+    db.execute('DROP TABLE acessos')
+    db.execute('ALTER TABLE acessos_new RENAME TO acessos')
+    db.commit()
+
+
 def get_db():
     db = getattr(g, '_database', None)
     if db is None:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
         db = g._database = sqlite3.connect(DB_PATH, check_same_thread=False)
-        db.execute(
-            'CREATE TABLE IF NOT EXISTS acessos (cliente_src TEXT PRIMARY KEY, primeiro_acesso INTEGER, ultimo_acesso INTEGER, fgt_hostname TEXT)'
-        )
+        ensure_schema(db)
         # cursor = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ips'")
         # if cursor.fetchone() is not None:
         #     db.execute('DROP TABLE ips')
-        db.commit()
     return db
 
 app = Flask(__name__)
@@ -98,7 +145,7 @@ def status():
     fgt_hostname = get_fgt_hostname()
     db = get_db()
     cur = db.cursor()
-    cur.execute('SELECT primeiro_acesso FROM acessos WHERE cliente_src=?', (cliente_src,))
+    cur.execute('SELECT primeiro_acesso FROM acessos WHERE cliente_src=? AND fgt_hostname=?', (cliente_src, fgt_hostname))
     row = cur.fetchone()
     agora = int(time.time())
     if row is None:
@@ -115,14 +162,14 @@ def status():
 
         if novo_dia(primeiro_acesso, agora):
             cur.execute(
-                'UPDATE acessos SET primeiro_acesso=?, ultimo_acesso=?, fgt_hostname=? WHERE cliente_src=?',
-                (agora, agora, fgt_hostname, cliente_src)
+                'UPDATE acessos SET primeiro_acesso=?, ultimo_acesso=? WHERE cliente_src=? AND fgt_hostname=?',
+                (agora, agora, cliente_src, fgt_hostname)
             )
             permitido = True
             motivo = 'novo_dia'
             decorrido = 0
         else:
-            cur.execute('UPDATE acessos SET ultimo_acesso=?, fgt_hostname=? WHERE cliente_src=?', (agora, fgt_hostname, cliente_src))
+            cur.execute('UPDATE acessos SET ultimo_acesso=? WHERE cliente_src=? AND fgt_hostname=?', (agora, cliente_src, fgt_hostname))
             decorrido = agora - primeiro_acesso
             permitido = decorrido <= LIMITE_TEMPO
             motivo = 'dentro_limite' if permitido else 'fora_limite'
